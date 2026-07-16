@@ -280,7 +280,12 @@ pub fn unescape_attr_value(attr: &quick_xml::events::attributes::Attribute<'_>) 
 pub fn make_fast_reader(xml: &[u8]) -> quick_xml::Reader<&[u8]> {
     let mut reader = quick_xml::Reader::from_reader(xml);
     let config = reader.config_mut();
-    config.trim_text(true);
+    // `trim_text(false)` preserves leading/trailing whitespace inside cell
+    // text content. Inline strings like `<t>Glycerol </t>` carry meaningful
+    // trailing space that would otherwise be silently dropped (BUG_REPORT.md
+    // Bug A: openpyxl writes `<t>Glycerol &#29976;&#27833;</t>` and the space
+    // between the ASCII run and the character reference is part of the value).
+    config.trim_text(false);
     config.check_end_names = false;
     config.check_comments = false;
     reader
@@ -298,6 +303,25 @@ pub fn read_text_content_fast(reader: &mut quick_xml::Reader<&[u8]>) -> Result<S
             },
             Event::CData(e) => {
                 text.push_str(&String::from_utf8_lossy(&e));
+            },
+            Event::GeneralRef(e) => {
+                // quick-xml 0.41 emits XML character references (`&#NNNNN;`,
+                // `&#xNN;`) and named entity references (`&amp;`, `&lt;`, ...) as
+                // separate GeneralRef events instead of folding them into Text.
+                // Without this branch the catch-all silently dropped them,
+                // losing every non-ASCII character — openpyxl writes CJK as
+                // `&#NNNNN;` and Excel/WPS readers handle it natively.
+                // Reconstruct `&...;` and let `quick_xml::escape::unescape`
+                // resolve both numeric refs and the five predefined entities.
+                let mut full = Vec::with_capacity(e.len() + 2);
+                full.push(b'&');
+                full.extend_from_slice(&e);
+                full.push(b';');
+                if let Ok(s) = std::str::from_utf8(&full) {
+                    if let Ok(unescaped) = quick_xml::escape::unescape(s) {
+                        text.push_str(&unescaped);
+                    }
+                }
             },
             Event::Start(_) => depth += 1,
             Event::End(_) => {

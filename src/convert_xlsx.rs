@@ -31,7 +31,18 @@ pub(crate) fn xlsx_to_ir(doc: &crate::xlsx::XlsxDocument) -> DocumentIR {
         let mut parsed_rows: Vec<Vec<CellData>> = Vec::with_capacity(ws.rows.len());
         for row in &ws.rows {
             let mut cells: Vec<CellData> = Vec::with_capacity(row.cells.len());
+            // Track the next column index we expect to fill. OOXML allows
+            // omitting empty cells entirely (when A1 is empty, `<c r=\"B1\">` may
+            // be the first child of `<row>`). Without consulting `reference.col`
+            // the first present cell would land at IR index 0, left-shifting the
+            // whole row (BUG_REPORT.md Bug B).
+            let mut next_col: u32 = 0;
             for cell in &row.cells {
+                // Pad any missing leading or middle cells up to this one.
+                while next_col < cell.reference.col {
+                    cells.push(CellData::default());
+                    next_col += 1;
+                }
                 buf.clear();
                 doc.write_cell_value_fast(cell, &mut buf, &date_indices);
                 let text = if buf.is_empty() {
@@ -49,6 +60,7 @@ pub(crate) fn xlsx_to_ir(doc: &crate::xlsx::XlsxDocument) -> DocumentIR {
                     number_format,
                     number_format_id,
                 });
+                next_col = cell.reference.col + 1;
             }
             // Drop trailing empty cells.
             while cells.last().is_some_and(|cd| cd.text.is_empty()) {
@@ -327,6 +339,7 @@ pub(crate) fn xlsx_to_ir(doc: &crate::xlsx::XlsxDocument) -> DocumentIR {
 /// A parsed spreadsheet cell carried through `xlsx_to_ir`: the rendered
 /// display string plus the structured facts needed to populate the IR's
 /// semantic `TableCell` fields (issue #72).
+#[derive(Default)]
 struct CellData {
     /// Rendered display string (same text `write_cell_value_fast` produces).
     text: String,

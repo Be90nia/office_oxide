@@ -2,7 +2,9 @@ use std::io::Cursor;
 
 use office_oxide::core::opc::{OpcWriter, PartName};
 use office_oxide::core::relationships::{TargetMode, rel_types};
+use office_oxide::ir::Element;
 use office_oxide::xlsx::{CellValue, SheetState, XlsxDocument};
+use office_oxide::{Document, DocumentFormat};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -821,4 +823,138 @@ fn missing_workbook_part() {
 
     let result = XlsxDocument::from_reader(Cursor::new(data));
     assert!(result.is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Bug A regression: openpyxl writes non-ASCII inline strings as XML numeric
+// character references (`&#20013;`). quick-xml 0.41 emits these as
+// `Event::GeneralRef`, which `read_text_content_fast` previously dropped via
+// its `_ => {}` catch-all — silently losing all non-ASCII text.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn inline_string_preserves_non_ascii_char_refs() {
+    let wb_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="CJK" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>"#;
+
+    // Mirrors the exact byte sequence openpyxl 3.1.x emits for non-ASCII
+    // inline-string cells: no sharedStrings.xml, every non-ASCII char written
+    // as `&#NNNNN;` (decimal Unicode code point).
+    let ws_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>&#20013;&#25991;</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>hello</t></is></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>&#29976;&#27833;&#19993;&#19977;&#37255;</t></is></c>
+    </row>
+    <row r="4">
+      <c r="A4" t="inlineStr"><is><t>Glycerol &#29976;&#27833;</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+
+    let data = XlsxBuilder::new()
+        .with_workbook(wb_xml)
+        .with_worksheet("worksheets/sheet1.xml", ws_xml)
+        .build();
+    let doc = parse(&data);
+
+    // Cell-level: every inline string must be decoded to its real character.
+    assert!(
+        matches!(&doc.worksheets[0].rows[0].cells[0].value, CellValue::String(s) if s == "中文"),
+        "pure non-ASCII inline string must survive: {:?}",
+        doc.worksheets[0].rows[0].cells[0].value
+    );
+    assert!(
+        matches!(&doc.worksheets[0].rows[2].cells[0].value, CellValue::String(s) if s == "甘油丙三醇"),
+        "pure non-ASCII inline string must survive: {:?}",
+        doc.worksheets[0].rows[2].cells[0].value
+    );
+    assert!(
+        matches!(&doc.worksheets[0].rows[3].cells[0].value, CellValue::String(s) if s == "Glycerol 甘油"),
+        "mixed ASCII+non-ASCII must keep both parts: {:?}",
+        doc.worksheets[0].rows[3].cells[0].value
+    );
+
+    // End-to-end: plain_text is generated from IR; if char refs are dropped
+    // anywhere along the chain, the non-ASCII text vanishes from output.
+    let text = doc.plain_text();
+    assert!(text.contains("中文"), "plain_text lost pure non-ASCII: {text:?}");
+    assert!(text.contains("甘油丙三醇"), "plain_text lost pure non-ASCII: {text:?}");
+    assert!(text.contains("Glycerol 甘油"), "plain_text truncated mixed cell: {text:?}");
+    assert!(text.contains("hello"), "plain_text lost pure ASCII: {text:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Bug B regression: when a row's leading cell is empty, OOXML allows the
+// `<c r="A1">` element to be omitted entirely. `parse_row_fast` pushes cells
+// in document order without consulting `reference.col`, so the first present
+// cell lands at IR index 0 and every downstream consumer that reads the row
+// as a positional array silently misaligns. The fix pads missing leading
+// (and middle) positions in `xlsx_to_ir`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn leading_empty_cells_keep_column_alignment_in_ir() {
+    let wb_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Gaps" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>"#;
+
+    // Row 1: A1 empty (omitted), B1=42, C1=99. Row 2: A2=1, B2 empty (omitted),
+    // C2=3 — exercises both leading and middle gaps in one fixture.
+    let ws_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="B1"><v>42</v></c>
+      <c r="C1"><v>99</v></c>
+    </row>
+    <row r="2">
+      <c r="A2"><v>1</v></c>
+      <c r="C2"><v>3</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+
+    let data = XlsxBuilder::new()
+        .with_workbook(wb_xml)
+        .with_worksheet("worksheets/sheet1.xml", ws_xml)
+        .build();
+    let doc = Document::from_reader(Cursor::new(data), DocumentFormat::Xlsx).unwrap();
+    let ir = doc.to_ir();
+
+    let Element::Table(table) = &ir.sections[0].elements[0] else {
+        panic!("expected a table, got {:#?}", ir.sections[0].elements[0]);
+    };
+    assert_eq!(table.rows.len(), 2, "row count");
+
+    // Row 1: B1 and C1 are present; A1 is omitted. After alignment the row
+    // must hold three cells: [pad, 42, 99]. A pad cell carries no raw_number
+    // and no text inside its paragraph.
+    let row1 = &table.rows[0].cells;
+    assert_eq!(row1.len(), 3, "row 1 must be aligned to 3 columns");
+    assert!(row1[0].raw_number.is_none(), "A1 pad cell must have no raw_number");
+    assert_eq!(row1[1].raw_number, Some(42.0), "B1 must land at index 1");
+    assert_eq!(row1[2].raw_number, Some(99.0), "C1 must land at index 2");
+
+    // Row 2: A2 and C2 present; B2 omitted. Aligns to [1, pad, 3].
+    let row2 = &table.rows[1].cells;
+    assert_eq!(row2.len(), 3, "row 2 must be aligned to 3 columns");
+    assert_eq!(row2[0].raw_number, Some(1.0), "A2 must land at index 0");
+    assert!(row2[1].raw_number.is_none(), "B2 pad cell must have no raw_number");
+    assert_eq!(row2[2].raw_number, Some(3.0), "C2 must land at index 2");
 }
