@@ -423,21 +423,3 @@ fn font_for(
 ) -> Option<&crate::xlsx::styles::Font> {
     doc.styles.as_ref()?.font_for(style_index)
 }
-
-/// Map a lowercase file extension (`"png"`, `"jpeg"`, ...) to the
-/// matching `ImageFormat` variant. Mirrors the PPTX helper. Returns
-/// `None` for unrecognised extensions; the round-trip then carries
-/// only the bytes (renderers usually sniff the format from the magic
-/// header and ignore the missing variant).
-fn image_format_from_ext(ext: &str) -> Option<ImageFormat> {
-    match ext {
-        "png" => Some(ImageFormat::Png),
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "gif" => Some(ImageFormat::Gif),
-        "tif" | "tiff" => Some(ImageFormat::Tiff),
-        "bmp" => Some(ImageFormat::Bmp),
-        "emf" => Some(ImageFormat::Emf),
-        "wmf" => Some(ImageFormat::Wmf),
-        _ => None,
-    }
-}

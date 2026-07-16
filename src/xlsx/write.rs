@@ -593,8 +593,9 @@ impl XlsxWriter {
 
     /// Add a worksheet and return a mutable handle to it.
     pub fn add_sheet(&mut self, name: &str) -> SheetData<'_> {
+        let idx = self.sheets.len();
         self.sheets.push(SheetDataInner::new(name));
-        SheetData(self.sheets.last_mut().unwrap())
+        SheetData(&mut self.sheets[idx])
     }
 
     /// Add a sheet and return its 0-based index (for use with index-based API).

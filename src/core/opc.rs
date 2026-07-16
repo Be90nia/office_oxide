@@ -226,6 +226,26 @@ impl OpcReader<std::io::Cursor<memmap2::Mmap>> {
     /// Uses `unsafe` for memory mapping. The file must not be modified while mapped.
     pub fn open_mmap(path: impl AsRef<Path>) -> Result<Self> {
         let file = File::open(path)?;
+        // Cap mmap'd files at 1 GB. A malicious or accidentally huge file could
+        // otherwise exhaust virtual address space (especially on 32-bit) before
+        // any of the per-part size caps in `read_zip_entry` get a chance to fire.
+        const MAX_MMAP_SIZE: u64 = 1024 * 1024 * 1024;
+        let file_size = file.metadata()?.len();
+        if file_size > MAX_MMAP_SIZE {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "file size {} bytes exceeds mmap cap of {} bytes",
+                    file_size, MAX_MMAP_SIZE
+                ),
+            )
+            .into());
+        }
+        // SAFETY: `file` is owned exclusively by this function for the duration
+        // of the mapping. The caller has not shared the path, so no external
+        // modifier can race with us. The mapping is read-only and is held inside
+        // the returned `OpcReader` (via the `Cursor<Mmap>`), preventing
+        // use-after-unmap.
         let mmap = unsafe { memmap2::Mmap::map(&file)? };
         debug!("OPC package opened via mmap ({} bytes)", mmap.len());
         Self::new(std::io::Cursor::new(mmap))
@@ -403,7 +423,26 @@ pub(crate) fn read_zip_entry<R: Read + Seek>(
     let mut file = archive
         .by_index(index)
         .map_err(|_| Error::MissingPart(name.to_string()))?;
-    let mut buf = Vec::with_capacity(file.size() as usize);
+
+    // Cap individual zip entries at 256 MB to prevent zip-bomb OOM. A malicious
+    // file can declare an uncompressed size up to u32::MAX (4 GB) which
+    // `Vec::with_capacity` would try to allocate upfront, taking the process
+    // down before any byte is actually read. 256 MB is well above any legitimate
+    // OOXML part (a single sheet1.xml is rarely above a few MB) but low enough
+    // to stop the attack.
+    const MAX_PART_SIZE: u64 = 256 * 1024 * 1024;
+    let declared_size = file.size();
+    if declared_size > MAX_PART_SIZE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "zip part '{}' declared uncompressed size {} bytes exceeds {} byte cap",
+                name, declared_size, MAX_PART_SIZE
+            ),
+        )
+        .into());
+    }
+    let mut buf = Vec::with_capacity(declared_size as usize);
     match file.read_to_end(&mut buf) {
         Ok(_) => Ok(buf),
         Err(e)

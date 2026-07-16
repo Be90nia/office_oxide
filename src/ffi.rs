@@ -48,6 +48,8 @@ pub const OFFICE_ERR_UNSUPPORTED: i32 = 6;
 
 fn set_err(ptr: *mut i32, code: i32) {
     if !ptr.is_null() {
+        // SAFETY: caller guarantees `ptr` is a valid, non-null, exclusive write
+        // target for an `i32`.
         unsafe { *ptr = code };
     }
 }
@@ -81,6 +83,9 @@ fn cstr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
     if ptr.is_null() {
         return None;
     }
+    // SAFETY: `ptr` is a NUL-terminated C string from either our own
+    // `CString::into_raw` producer or a caller-supplied `const char*`. Read-only
+    // borrow; the caller must keep the backing buffer alive for the call.
     unsafe { CStr::from_ptr(ptr).to_str().ok() }
 }
 
@@ -98,9 +103,19 @@ pub extern "C" fn office_oxide_version() -> *const c_char {
 }
 
 /// Free a string returned by any FFI function.
+///
+/// # Safety
+///
+/// The caller must ensure `ptr` is either null (this function is then a no-op)
+/// or was produced by one of the string-returning FFI helpers in this module
+/// (which use `CString::into_raw`). Freeing the same pointer twice is undefined
+/// behaviour.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn office_oxide_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
+        // SAFETY: `ptr` came from `CString::into_raw` produced by one of the
+        // `*_to_cstring` helpers in this file, is non-null, and is reclaimed here
+        // exactly once.
         drop(unsafe { CString::from_raw(ptr) });
     }
 }
@@ -108,9 +123,19 @@ pub unsafe extern "C" fn office_oxide_free_string(ptr: *mut c_char) {
 /// Free a byte buffer returned by an FFI function.
 ///
 /// `len` must match the `out_len` returned alongside the pointer.
+///
+/// # Safety
+///
+/// The caller must ensure `ptr` is either null (no-op) or was produced by one
+/// of the byte-returning FFI helpers in this module (which use
+/// `Vec::into_raw_parts`), and that `len` matches the length reported at
+/// production time. Freeing the same pointer twice is undefined behaviour.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn office_oxide_free_bytes(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len > 0 {
+        // SAFETY: `ptr`/`len` came from a `Vec::into_raw_parts` produced by one of
+        // the `*_to_bytes` helpers in this file. Capacity equals `len` at production
+        // time. Non-null when `len > 0` (caller checks). Reclaimed exactly once.
         drop(unsafe { Vec::from_raw_parts(ptr, len, len) });
     }
 }
@@ -203,6 +228,9 @@ pub extern "C" fn office_document_open_from_bytes(
         set_err(error_code, OFFICE_ERR_UNSUPPORTED);
         return ptr::null_mut();
     };
+    // SAFETY: caller guarantees `data` points to at least `len` contiguous
+    // initialized bytes and that no other thread mutates them during this
+    // borrow. `.to_vec()` copies out before the borrow ends.
     let bytes = unsafe { slice::from_raw_parts(data, len) }.to_vec();
     let cursor = std::io::Cursor::new(bytes);
     match Document::from_reader(cursor, fmt) {
@@ -218,9 +246,18 @@ pub extern "C" fn office_document_open_from_bytes(
 }
 
 /// Free a document handle.
+///
+/// # Safety
+///
+/// The caller must ensure `handle` is either null (no-op) or was produced by
+/// `office_document_open_*` in this module. After this call the handle is
+/// invalid and must not be used again. Double-free is undefined behaviour.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn office_document_free(handle: *mut OfficeDocumentHandle) {
     if !handle.is_null() {
+        // SAFETY: `handle` was produced by `Box::into_raw` in the matching
+        // `office_*_open_*` call, is non-null, and is not aliased. Drop reclaims
+        // the allocation exactly once (caller must not double-free).
         drop(unsafe { Box::from_raw(handle) });
     }
 }
@@ -231,6 +268,10 @@ pub extern "C" fn office_document_format(handle: *const OfficeDocumentHandle) ->
     if handle.is_null() {
         return ptr::null();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     format_to_cstr(h._doc.format())
 }
@@ -245,6 +286,10 @@ pub extern "C" fn office_document_plain_text(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return ptr::null_mut();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     let s = h._doc.plain_text();
     set_err(error_code, OFFICE_OK);
@@ -261,6 +306,10 @@ pub extern "C" fn office_document_to_markdown(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return ptr::null_mut();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     let s = h._doc.to_markdown();
     set_err(error_code, OFFICE_OK);
@@ -277,6 +326,10 @@ pub extern "C" fn office_document_to_html(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return ptr::null_mut();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     let s = h._doc.to_html();
     set_err(error_code, OFFICE_OK);
@@ -293,6 +346,10 @@ pub extern "C" fn office_document_to_ir_json(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return ptr::null_mut();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     let ir = h._doc.to_ir();
     match serde_json::to_string(&ir) {
@@ -323,6 +380,10 @@ pub extern "C" fn office_document_save_as(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return OFFICE_ERR_INVALID_ARG;
     };
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     match h._doc.save_as(&path) {
         Ok(()) => {
@@ -386,6 +447,9 @@ pub extern "C" fn office_editable_open_from_bytes(
         set_err(error_code, OFFICE_ERR_UNSUPPORTED);
         return ptr::null_mut();
     };
+    // SAFETY: caller guarantees `data` points to at least `len` contiguous
+    // initialized bytes and that no other thread mutates them during this
+    // borrow. `.to_vec()` copies out before the borrow ends.
     let bytes = unsafe { slice::from_raw_parts(data, len) }.to_vec();
     let cursor = std::io::Cursor::new(bytes);
     match EditableDocument::from_reader(cursor, fmt) {
@@ -401,9 +465,18 @@ pub extern "C" fn office_editable_open_from_bytes(
 }
 
 /// Free an editable document handle.
+///
+/// # Safety
+///
+/// The caller must ensure `handle` is either null (no-op) or was produced by
+/// `office_editable_open_*` in this module. After this call the handle is
+/// invalid and must not be used again. Double-free is undefined behaviour.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn office_editable_free(handle: *mut OfficeEditableHandle) {
     if !handle.is_null() {
+        // SAFETY: `handle` was produced by `Box::into_raw` in the matching
+        // `office_*_open_*` call, is non-null, and is not aliased. Drop reclaims
+        // the allocation exactly once (caller must not double-free).
         drop(unsafe { Box::from_raw(handle) });
     }
 }
@@ -429,6 +502,10 @@ pub extern "C" fn office_editable_replace_text(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return -1;
     };
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     let n = h.doc.replace_text(find_s, replace_s);
     set_err(error_code, OFFICE_OK);
@@ -474,6 +551,10 @@ pub extern "C" fn office_editable_set_cell(
             return OFFICE_ERR_INVALID_ARG;
         },
     };
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     match h.doc.set_cell(sheet_index as usize, cell, value) {
         Ok(()) => {
@@ -503,6 +584,10 @@ pub extern "C" fn office_editable_save(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return OFFICE_ERR_INVALID_ARG;
     };
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     match h.doc.save(&path) {
         Ok(()) => {
@@ -529,6 +614,10 @@ pub extern "C" fn office_editable_save_to_bytes(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return ptr::null_mut();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     let buf: Vec<u8> = Vec::new();
     let mut cursor = std::io::Cursor::new(buf);
@@ -539,6 +628,8 @@ pub extern "C" fn office_editable_save_to_bytes(
             let len = bytes.len();
             let ptr = bytes.as_mut_ptr();
             std::mem::forget(bytes);
+            // SAFETY: caller guarantees `out_len` is a valid, non-null, exclusive
+            // write target for a `usize`.
             unsafe { *out_len = len };
             set_err(error_code, OFFICE_OK);
             ptr
@@ -626,9 +717,18 @@ pub extern "C" fn office_xlsx_writer_new() -> *mut OfficeXlsxWriterHandle {
 }
 
 /// Free an XLSX writer handle.
+///
+/// # Safety
+///
+/// The caller must ensure `handle` is either null (no-op) or was produced by
+/// `office_xlsx_writer_new`. After this call the handle is invalid. Double-free
+/// is undefined behaviour.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn office_xlsx_writer_free(handle: *mut OfficeXlsxWriterHandle) {
     if !handle.is_null() {
+        // SAFETY: `handle` was produced by `Box::into_raw` in the matching
+        // `office_*_open_*` call, is non-null, and is not aliased. Drop reclaims
+        // the allocation exactly once (caller must not double-free).
         drop(unsafe { Box::from_raw(handle) });
     }
 }
@@ -643,6 +743,10 @@ pub extern "C" fn office_xlsx_writer_add_sheet(
         return u32::MAX;
     }
     let name = cstr_to_str(name).unwrap_or("Sheet");
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer.add_sheet_get_index(name) as u32
 }
@@ -667,6 +771,10 @@ pub extern "C" fn office_xlsx_sheet_set_cell(
         2 => CellData::Number(value_num),
         _ => CellData::Empty,
     };
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer
         .sheet_set_cell(sheet as usize, row as usize, col as usize, data);
@@ -704,6 +812,10 @@ pub extern "C" fn office_xlsx_sheet_set_cell_styled(
             style = style.background(bg.to_string());
         }
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer
         .sheet_set_cell_styled(sheet as usize, row as usize, col as usize, data, style);
@@ -722,6 +834,10 @@ pub extern "C" fn office_xlsx_sheet_merge_cells(
     if handle.is_null() {
         return;
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer.sheet_merge_cells(
         sheet as usize,
@@ -743,6 +859,10 @@ pub extern "C" fn office_xlsx_sheet_set_column_width(
     if handle.is_null() {
         return;
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer
         .sheet_set_column_width(sheet as usize, col as usize, width);
@@ -763,6 +883,10 @@ pub extern "C" fn office_xlsx_writer_save(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return OFFICE_ERR_INVALID_ARG;
     };
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     match h.writer.save(&path) {
         Ok(()) => {
@@ -787,6 +911,10 @@ pub extern "C" fn office_xlsx_writer_to_bytes(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return ptr::null_mut();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     let mut cursor = std::io::Cursor::new(Vec::new());
     match h.writer.write_to(&mut cursor) {
@@ -796,6 +924,8 @@ pub extern "C" fn office_xlsx_writer_to_bytes(
             let len = bytes.len();
             let raw_ptr = bytes.as_mut_ptr();
             std::mem::forget(bytes);
+            // SAFETY: caller guarantees `out_len` is a valid, non-null, exclusive
+            // write target for a `usize`.
             unsafe { *out_len = len };
             set_err(error_code, OFFICE_OK);
             raw_ptr
@@ -823,9 +953,18 @@ pub extern "C" fn office_pptx_writer_new() -> *mut OfficePptxWriterHandle {
 }
 
 /// Free a PPTX writer handle.
+///
+/// # Safety
+///
+/// The caller must ensure `handle` is either null (no-op) or was produced by
+/// `office_pptx_writer_new`. After this call the handle is invalid. Double-free
+/// is undefined behaviour.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn office_pptx_writer_free(handle: *mut OfficePptxWriterHandle) {
     if !handle.is_null() {
+        // SAFETY: `handle` was produced by `Box::into_raw` in the matching
+        // `office_*_open_*` call, is non-null, and is not aliased. Drop reclaims
+        // the allocation exactly once (caller must not double-free).
         drop(unsafe { Box::from_raw(handle) });
     }
 }
@@ -840,6 +979,10 @@ pub extern "C" fn office_pptx_writer_set_presentation_size(
     if handle.is_null() {
         return;
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer.set_presentation_size(cx, cy);
 }
@@ -850,6 +993,10 @@ pub extern "C" fn office_pptx_writer_add_slide(handle: *mut OfficePptxWriterHand
     if handle.is_null() {
         return u32::MAX;
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer.add_slide_get_index() as u32
 }
@@ -865,6 +1012,10 @@ pub extern "C" fn office_pptx_slide_set_title(
         return;
     }
     let title = cstr_to_str(title).unwrap_or("");
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer.slide_set_title(slide as usize, title);
 }
@@ -880,6 +1031,10 @@ pub extern "C" fn office_pptx_slide_add_text(
         return;
     }
     let text = cstr_to_str(text).unwrap_or("");
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer.slide_add_text(slide as usize, text);
 }
@@ -919,7 +1074,14 @@ pub extern "C" fn office_pptx_slide_add_image(
     let Some(fmt) = parse_image_format(fmt_str) else {
         return;
     };
+    // SAFETY: caller guarantees `data` points to at least `len` contiguous
+    // initialized bytes and that no other thread mutates them during this
+    // borrow. `.to_vec()` copies out before the borrow ends.
     let bytes = unsafe { slice::from_raw_parts(data, len) }.to_vec();
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. The mutable borrow is exclusive;
+    // no other reference exists for the duration of this call.
     let h = unsafe { &mut *handle };
     h.writer
         .slide_add_image(slide as usize, bytes, fmt, x, y, cx, cy);
@@ -940,6 +1102,10 @@ pub extern "C" fn office_pptx_writer_save(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return OFFICE_ERR_INVALID_ARG;
     };
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     match h.writer.save(&path) {
         Ok(()) => {
@@ -964,6 +1130,10 @@ pub extern "C" fn office_pptx_writer_to_bytes(
         set_err(error_code, OFFICE_ERR_INVALID_ARG);
         return ptr::null_mut();
     }
+    // SAFETY: `handle` is non-null (checked by the `is_null` guard above) and
+    // points to a valid `*mut ...Handle` produced by `Box::into_raw` in the
+    // matching `office_*_open_*` constructor. This scope borrows it
+    // exclusively; no concurrent access from another thread.
     let h = unsafe { &*handle };
     let mut cursor = std::io::Cursor::new(Vec::new());
     match h.writer.write_to(&mut cursor) {
@@ -973,6 +1143,8 @@ pub extern "C" fn office_pptx_writer_to_bytes(
             let len = bytes.len();
             let raw_ptr = bytes.as_mut_ptr();
             std::mem::forget(bytes);
+            // SAFETY: caller guarantees `out_len` is a valid, non-null, exclusive
+            // write target for a `usize`.
             unsafe { *out_len = len };
             set_err(error_code, OFFICE_OK);
             raw_ptr

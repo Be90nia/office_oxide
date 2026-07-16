@@ -100,11 +100,19 @@ impl XlsxDocument {
         // instead of wrapping every line in a 1-column GFM table. The table
         // form looks awful when rendered (tall, narrow, hard to read) and
         // round-trips badly through markdown→IR→office.
+        // Reuse a single buffer across the scan instead of allocating one
+        // String per row; `take(21)` short-circuits the count so we stop as
+        // soon as we know the cell exceeds the prose threshold.
+        let mut probe = String::new();
         if col_count == 1
             && ws.rows.iter().any(|r| {
                 r.cells
                     .first()
-                    .map(|c| self.format_cell_value(c).chars().count() > 20)
+                    .map(|c| {
+                        probe.clear();
+                        self.write_cell_value(c, &mut probe);
+                        probe.chars().take(21).count() > 20
+                    })
                     .unwrap_or(false)
             })
         {

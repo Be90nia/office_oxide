@@ -154,6 +154,21 @@ pub enum ImageFormat {
     Wmf,
 }
 
+/// Map a file extension (without leading dot) to the matching [`ImageFormat`]
+/// variant. Shared by the PPTX and XLSX converters.
+pub fn image_format_from_ext(ext: &str) -> Option<ImageFormat> {
+    match ext {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "gif" => Some(ImageFormat::Gif),
+        "tif" | "tiff" => Some(ImageFormat::Tiff),
+        "bmp" => Some(ImageFormat::Bmp),
+        "emf" => Some(ImageFormat::Emf),
+        "wmf" => Some(ImageFormat::Wmf),
+        _ => None,
+    }
+}
+
 impl ImageFormat {
     /// Returns the MIME content-type string for this image format.
     pub fn content_type(&self) -> &'static str {

@@ -380,15 +380,17 @@ fn run_props_equal(a: &crate::docx::write::Run, b: &crate::docx::write::Run) -> 
 fn unique_sheet_name(raw: &str, idx: usize, used: &std::collections::HashSet<String>) -> String {
     fn sanitise(s: &str) -> String {
         let mut out = String::with_capacity(s.len().min(31));
+        let mut char_count = 0usize;
         for ch in s.chars() {
+            if char_count >= 31 {
+                break;
+            }
             if matches!(ch, ':' | '\\' | '/' | '?' | '*' | '[' | ']') {
                 out.push('_');
             } else {
                 out.push(ch);
             }
-            if out.chars().count() >= 31 {
-                break;
-            }
+            char_count += 1;
         }
         out.trim().to_string()
     }

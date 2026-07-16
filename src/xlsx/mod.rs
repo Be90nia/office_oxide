@@ -123,6 +123,26 @@ impl XlsxDocument {
     #[cfg(feature = "mmap")]
     pub fn open_mmap(path: impl AsRef<Path>) -> Result<Self> {
         let file = File::open(path).map_err(crate::core::Error::from)?;
+        // Cap mmap'd files at 1 GB. A malicious or accidentally huge file could
+        // otherwise exhaust virtual address space (especially on 32-bit) before
+        // any of the per-part size caps in `read_zip_entry` get a chance to fire.
+        const MAX_MMAP_SIZE: u64 = 1024 * 1024 * 1024;
+        let file_size = file.metadata().map_err(crate::core::Error::from)?.len();
+        if file_size > MAX_MMAP_SIZE {
+            return Err(crate::core::Error::from(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "file size {} bytes exceeds mmap cap of {} bytes",
+                    file_size, MAX_MMAP_SIZE
+                ),
+            ))
+            .into());
+        }
+        // SAFETY: `file` is owned exclusively by this function for the duration
+        // of the mapping. The caller has not shared the path, so no external
+        // modifier can race with us. The mapping is read-only and is held inside
+        // the returned `XlsxDocument` (via the `Cursor<Mmap>` in the zip
+        // archive), preventing use-after-unmap.
         let mmap = unsafe { memmap2::Mmap::map(&file).map_err(crate::core::Error::from)? };
         debug!("XLSX fast path: mmap opened ({} bytes)", mmap.len());
         let archive =

@@ -175,33 +175,6 @@ pub fn parse_toggle(e: &BytesStart, attr_name: &[u8]) -> bool {
     }
 }
 
-/// Read text content between start and end tags, consuming through the matching end tag.
-pub fn read_text_content(reader: &mut NsReader<&[u8]>) -> Result<String> {
-    use quick_xml::events::Event;
-    let mut text = String::new();
-    let mut depth = 1u32;
-    loop {
-        match reader.read_event()? {
-            Event::Text(e) => {
-                text.push_str(&unescape_text(&e)?);
-            },
-            Event::CData(e) => {
-                text.push_str(std::str::from_utf8(&e)?);
-            },
-            Event::Start(_) => depth += 1,
-            Event::End(_) => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            },
-            Event::Eof => break,
-            _ => {},
-        }
-    }
-    Ok(text)
-}
-
 /// Skip over the current element and all its children (consumes through matching end tag).
 pub fn skip_element(reader: &mut NsReader<&[u8]>) -> Result<()> {
     use quick_xml::events::Event;

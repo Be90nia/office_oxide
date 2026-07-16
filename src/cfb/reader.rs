@@ -144,7 +144,17 @@ impl<R: Read + Seek> CfbReader<R> {
             .get(index)
             .ok_or_else(|| CfbError::StreamNotFound(format!("no entry at index {index}")))?;
 
-        let size = entry.stream_size as usize;
+        // `stream_size` is a user-controlled u64 declared in the directory entry.
+        // A malicious CFB file can declare u64::MAX which would either OOM the
+        // process (64-bit) or silently truncate (32-bit) and read garbage. Reject
+        // values that don't fit in the host address space — legitimate CFB
+        // streams (.doc/.xls/.ppt) are well under 100 MB.
+        let size = usize::try_from(entry.stream_size).map_err(|_| {
+            CfbError::StreamNotFound(format!(
+                "stream at index {index} declares size {} exceeding address space",
+                entry.stream_size
+            ))
+        })?;
         let start = entry.start_sector;
 
         if size == 0 {
@@ -305,7 +315,14 @@ impl<R: Read + Seek> CfbReader<R> {
                 return Err(CfbError::CorruptedStream("mini-FAT chain cycle detected".into()));
             }
 
-            let offset = sector as usize * mini_sector_size;
+            let offset = (sector as usize)
+                .checked_mul(mini_sector_size)
+                .ok_or_else(|| {
+                    CfbError::CorruptedStream(format!(
+                        "mini-FAT sector {} * sector_size {} overflows usize",
+                        sector, mini_sector_size
+                    ))
+                })?;
             let to_read = remaining.min(mini_sector_size);
 
             if offset + to_read <= self.mini_stream.len() {

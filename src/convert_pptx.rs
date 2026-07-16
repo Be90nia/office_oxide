@@ -396,20 +396,3 @@ fn convert_pptx_table(table: &crate::pptx::Table) -> Element {
         ..Default::default()
     })
 }
-
-/// Map a lowercase file extension (`"png"`, `"jpeg"`, `"emf"`, …) to
-/// the matching `ImageFormat` variant. Used by `convert_shape` when
-/// converting a parsed PPTX `<p:pic>` whose underlying media part the
-/// PPTX reader resolved into bytes + extension.
-fn image_format_from_ext(ext: &str) -> Option<ImageFormat> {
-    match ext {
-        "png" => Some(ImageFormat::Png),
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "gif" => Some(ImageFormat::Gif),
-        "tif" | "tiff" => Some(ImageFormat::Tiff),
-        "bmp" => Some(ImageFormat::Bmp),
-        "emf" => Some(ImageFormat::Emf),
-        "wmf" => Some(ImageFormat::Wmf),
-        _ => None,
-    }
-}

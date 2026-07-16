@@ -70,7 +70,7 @@ impl fmt::Display for CellRef {
 }
 
 /// Parsed cell value (after shared string dereferencing).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CellValue {
     /// Cell is empty.
     Empty,
